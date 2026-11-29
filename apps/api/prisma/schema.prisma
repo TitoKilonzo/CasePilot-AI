@@ -1,0 +1,263 @@
+// CasePilot AI — data model (v2, hardened)
+//
+// Design notes
+//  * Rust-free Prisma client (engineType = "client") + `pg` driver adapter: no native
+//    query-engine binary to ship, smaller attack surface and image.
+//  * Sessions are opaque, server-side and stored as SHA-256 hashes (instant revocation).
+//  * AuditEvent is an append-only, hash-chained ledger. The migration adds DB triggers that
+//    reject UPDATE / DELETE / TRUNCATE, so tamper-resistance does not rely on app code.
+//  * AIRun stores the *structured draft*, never the raw prompt. Prompts are represented only
+//    by a hash of the redacted prompt. Reviewed runs are made immutable by a DB trigger.
+
+generator client {
+  provider        = "prisma-client-js"
+  engineType      = "client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  REGISTRY_OFFICER
+  CASE_OFFICER
+  INVESTIGATION_SUPERVISOR
+  ADR_OFFICER
+  PROSECUTION_OFFICER
+  ADMIN
+}
+
+enum CaseStatus {
+  RECEIVED
+  PRELIMINARY_REVIEW
+  INVESTIGATION
+  AWAITING_RESPONSE
+  IHADR
+  PROSECUTION_REVIEW
+  CLOSED
+}
+
+enum Priority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum AITask {
+  intake
+  evidence
+  legal_research
+  investigation
+  citizen_support
+  analytics
+}
+
+enum AIStatus {
+  RUNNING
+  NEEDS_REVIEW
+  APPROVED
+  REJECTED
+  FAILED
+  BLOCKED
+  ABSTAINED
+}
+
+enum SourceStatus {
+  DRAFT
+  APPROVED
+  RETIRED
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  fullName           String
+  passwordHash       String
+  role               UserRole  @default(CASE_OFFICER)
+  active             Boolean   @default(true)
+  mustChangePassword Boolean   @default(true)
+  mfaEnabled         Boolean   @default(false)
+  mfaSecretEnc       String?
+  mfaLastStep        Int?
+  failedLogins       Int       @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  passwordChangedAt  DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  assignedCases CaseRecord[] @relation("AssignedCases")
+  sessions      Session[]
+  aiRuns        AIRun[]      @relation("AIRunRequester")
+  reviewedRuns  AIRun[]      @relation("AIRunReviewer")
+}
+
+model Session {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash   String    @unique
+  mfaVerified Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  lastSeenAt  DateTime  @default(now())
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  ipAddress   String?
+  userAgent   String?
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model Counter {
+  key   String @id
+  value Int
+}
+
+model CaseRecord {
+  id                String     @id @default(cuid())
+  reference         String     @unique
+  title             String
+  summary           String?    @db.Text
+  complainantName   String
+  complainantEmail  String?
+  advocateName      String
+  firmName          String?
+  category          String
+  allegationDetails String     @db.Text
+  status            CaseStatus @default(RECEIVED)
+  priority          Priority   @default(NORMAL)
+  assignedToId      String?
+  assignedTo        User?      @relation("AssignedCases", fields: [assignedToId], references: [id])
+  createdById       String?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  evidence Evidence[]
+  timeline CaseTimeline[]
+  aiRuns   AIRun[]
+
+  @@index([status, priority])
+  @@index([assignedToId, updatedAt])
+}
+
+model Evidence {
+  id            String     @id @default(cuid())
+  caseId        String
+  case          CaseRecord @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  fileName      String
+  mimeType      String
+  storageKey    String
+  sha256        String
+  extractedText String?    @db.Text
+  uploadedById  String?
+  createdAt     DateTime   @default(now())
+
+  @@index([caseId, createdAt])
+}
+
+model CaseTimeline {
+  id               String     @id @default(cuid())
+  caseId           String
+  case             CaseRecord @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  eventType        String
+  description      String     @db.Text
+  eventDate        DateTime   @default(now())
+  sourceEvidenceId String?
+  createdAt        DateTime   @default(now())
+
+  @@index([caseId, eventDate])
+}
+
+/// One execution of one agent. `output` is the validated structured draft.
+model AIRun {
+  id                 String      @id @default(cuid())
+  caseId             String?
+  case               CaseRecord? @relation(fields: [caseId], references: [id], onDelete: SetNull)
+  requestedById      String?
+  requestedBy        User?       @relation("AIRunRequester", fields: [requestedById], references: [id])
+  task               AITask
+  agentVersion       String
+  provider           String
+  model              String
+  status             AIStatus    @default(RUNNING)
+  promptHash         String
+  inputChars         Int         @default(0)
+  promptTokens       Int?
+  completionTokens   Int?
+  latencyMs          Int?
+  output             Json?
+  riskFlags          Json        @default("[]")
+  injectionSuspected Boolean     @default(false)
+  redactionCount     Int         @default(0)
+  errorCode          String?
+  idempotencyKey     String?
+  reviewedById       String?
+  reviewedBy         User?       @relation("AIRunReviewer", fields: [reviewedById], references: [id])
+  reviewedAt         DateTime?
+  reviewNote         String?
+  createdAt          DateTime    @default(now())
+
+  @@unique([requestedById, idempotencyKey])
+  @@index([caseId, createdAt])
+  @@index([requestedById, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Approved, versioned legal / guideline corpus used for grounded answers (RAG).
+model LegalSource {
+  id            String       @id @default(cuid())
+  title         String
+  authority     String
+  citation      String
+  kind          String
+  jurisdiction  String       @default("KE")
+  version       String
+  effectiveDate DateTime?
+  sourceUrl     String
+  status        SourceStatus @default(DRAFT)
+  publicVisible Boolean      @default(false)
+  contentHash   String
+  approvedById  String?
+  approvedAt    DateTime?
+  createdAt     DateTime     @default(now())
+
+  passages LegalPassage[]
+
+  @@unique([citation, version])
+  @@index([status, publicVisible])
+}
+
+model LegalPassage {
+  id       String      @id @default(cuid())
+  sourceId String
+  source   LegalSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  locator  String
+  text     String      @db.Text
+  ordinal  Int
+
+  @@index([sourceId, ordinal])
+}
+
+/// Append-only, hash-chained audit ledger. No relations on purpose: evidence must outlive users.
+model AuditEvent {
+  id         String   @id @default(cuid())
+  seq        BigInt   @unique @default(autoincrement())
+  actorId    String?
+  actorRole  String?
+  action     String
+  entityType String
+  entityId   String?
+  outcome    String   @default("SUCCESS")
+  requestId  String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  prevHash   String
+  hash       String   @unique
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId, createdAt])
+}

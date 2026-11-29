@@ -1,0 +1,10 @@
+{
+  "name": "CasePilot AI — Legal Integrity Platform",
+  "short_name": "CasePilot AI",
+  "description": "Intelligent legal case management and complaint accountability.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#25282b",
+  "theme_color": "#25282b",
+  "icons": [{"src":"/casepilot-mark.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
