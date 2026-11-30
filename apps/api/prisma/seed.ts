@@ -1,9 +1,9 @@
 /**
  * Development seed — SYNTHETIC data only. Refuses to run in production.
- * No fixed credentials: passwords are random and printed once (or taken from SEED_PASSWORD in dev).
+ * Demo accounts share a documented demo password (override with SEED_PASSWORD). Never run against real data.
  */
 import 'dotenv/config';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { loadEnv } from '../src/config/env.js';
 import { createPrisma } from '../src/db.js';
 import { AuditService } from '../src/modules/audit/audit.js';
@@ -16,24 +16,44 @@ const audit = new AuditService(db);
 const auth = new AuthService(env, db, audit);
 
 async function main() {
-  if ((await db.user.count()) > 0) {
-    console.log('Database already has users; skipping seed.');
-    return;
-  }
-  const pw = () => process.env.SEED_PASSWORD ?? randomBytes(18).toString('base64url');
+  // Demo accounts: <role>@casepilotai.org, one shared demo password. Non-production only (see guard at top of file).
+  const DEMO_PASSWORD = process.env.SEED_PASSWORD ?? 'CasePilotAI@26';
   const staff = [
-    { email: 'grace.mwangi@example.test', fullName: 'Grace Mwangi', role: 'CASE_OFFICER' as const },
-    { email: 'peter.otieno@example.test', fullName: 'Peter Otieno', role: 'INVESTIGATION_SUPERVISOR' as const },
-    { email: 'sharon.kamau@example.test', fullName: 'Sharon Kamau', role: 'REGISTRY_OFFICER' as const },
-    { email: 'admin@example.test', fullName: 'Platform Admin', role: 'ADMIN' as const },
+    { email: 'registry@casepilotai.org', fullName: 'Sharon Kamau', role: 'REGISTRY_OFFICER' as const },
+    { email: 'caseofficer@casepilotai.org', fullName: 'Grace Mwangi', role: 'CASE_OFFICER' as const },
+    { email: 'supervisor@casepilotai.org', fullName: 'Peter Otieno', role: 'INVESTIGATION_SUPERVISOR' as const },
+    { email: 'adr@casepilotai.org', fullName: 'Amina Hassan', role: 'ADR_OFFICER' as const },
+    { email: 'prosecution@casepilotai.org', fullName: 'Brian Kiplagat', role: 'PROSECUTION_OFFICER' as const },
+    { email: 'admin@casepilotai.org', fullName: 'Platform Admin', role: 'ADMIN' as const },
   ];
+  // Legacy emails from earlier seeds are migrated in place so existing cases/assignments are kept.
+  const LEGACY: Record<string, string> = {
+    CASE_OFFICER: 'grace.mwangi@example.test', INVESTIGATION_SUPERVISOR: 'peter.otieno@example.test',
+    REGISTRY_OFFICER: 'sharon.kamau@example.test', ADMIN: 'admin@example.test',
+  };
   const users: Record<string, string> = {};
-  console.log('Seeded users (one-time passwords, change at first login):');
+  console.log('Demo users (synthetic data only; never use this seed in production):');
   for (const s of staff) {
-    const password = pw();
-    const u = await auth.createUser({ ...s, password });
+    const passwordHash = await auth.hash(DEMO_PASSWORD);
+    const reset = { passwordHash, mustChangePassword: false, failedLogins: 0, lockedUntil: null, active: true, role: s.role, fullName: s.fullName };
+    let u = await db.user.findUnique({ where: { email: s.email } });
+    let action = 'updated';
+    if (u) {
+      u = await db.user.update({ where: { id: u.id }, data: reset });
+    } else {
+      const legacy = LEGACY[s.role] ? await db.user.findUnique({ where: { email: LEGACY[s.role]! } }) : null;
+      if (legacy) { u = await db.user.update({ where: { id: legacy.id }, data: { ...reset, email: s.email } }); action = 'migrated'; }
+      else { u = await db.user.create({ data: { email: s.email, ...reset } }); action = 'created'; }
+    }
+    await db.session.deleteMany({ where: { userId: u.id } }); // old sessions die with the old credentials
     users[s.role] = u.id;
-    console.log(`  ${s.role.padEnd(26)} ${s.email}  ${password}`);
+    console.log(`  ${action.padEnd(9)} ${s.role.padEnd(26)} ${s.email}`);
+  }
+  console.log(`  Password for all demo users: ${DEMO_PASSWORD}`);
+
+  if ((await db.caseRecord.count()) > 0) {
+    console.log('Cases already exist; accounts refreshed, sample data left untouched.');
+    return;
   }
 
   const cases = [

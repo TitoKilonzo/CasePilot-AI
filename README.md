@@ -30,7 +30,10 @@
 1. `npm install`
 2. `docker compose up -d db db-test` (PostgreSQL on 5432 / test DB on 54329) and copy `apps/api/.env.example` to `apps/api/.env`.
 3. `npm run db:generate && npm run db:deploy`
-4. `npm run db:seed` (synthetic data; prints random passwords, or set `SEED_PASSWORD`)
+4. `npm run db:seed` — creates demo accounts (synthetic data, development only; refuses to run in production):
+
+ 
+
 5. `npm run dev` — web http://localhost:5173 (proxies `/api`), API http://localhost:4000/api/health
 6. Real users: `npm run user:create -- --email you@example.org --role ADMIN`
 
@@ -40,7 +43,7 @@ Cookie sessions (opaque, server-side) + CSRF token, TOTP MFA, RBAC with case-lev
 
 ## Current implementation status
 
-Implemented: auth, RBAC, cases API, audit, AI gateway and review workflow, public assistant (flag-gated), web login/MFA and AI drafts UI. Not implemented: evidence upload/storage/malware scanning, public complaint intake, live dashboards (static illustrative data), production legal corpus (counsel must approve sources), DPIA sign-off.
+Implemented: public site (Home, About, Services, Resources, Contact with dropdown navigation), sign-in/sign-out, auth, RBAC, cases API, audit, AI gateway and review workflow, public assistant (flag-gated), web login/MFA and AI drafts UI. Not implemented: evidence upload/storage/malware scanning, public complaint intake, live dashboards (static illustrative data), production legal corpus (counsel must approve sources), DPIA sign-off.
 
 ## Engineering notes
 

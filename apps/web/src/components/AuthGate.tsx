@@ -1,32 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Scale, ShieldCheck } from 'lucide-react';
-import { api, ApiError, setCsrf, setUnauthorizedHandler, type Me } from '../lib/api';
+import { api, ApiError, type Me } from '../lib/api';
+import { go } from '../lib/router';
+import { useAuth } from '../lib/auth';
 
-/** Blocks the whole app until a full session exists; walks users through forced password change and MFA enrolment. */
-export default function AuthGate({ children }: { children: (me: Me, logout: () => void) => ReactNode }) {
-  const [me, setMe] = useState<Me | null>(null);
-  const [booting, setBooting] = useState(true);
-
-  const accept = useCallback((m: Me) => { setCsrf(m.csrfToken); setMe(m); }, []);
-  const clear = useCallback(() => { setCsrf(''); setMe(null); }, []);
-
-  useEffect(() => {
-    setUnauthorizedHandler(clear);
-    api.me().then(accept).catch(() => undefined).finally(() => setBooting(false));
-  }, [accept, clear]);
-
-  const logout = useCallback(() => { api.logout().catch(() => undefined).finally(clear); }, [clear]);
-
-  if (booting) return <Shell><p className="auth-note">Loading…</p></Shell>;
-  if (!me) return <Login onDone={accept} />;
-  if (me.passwordChangeRequired) return <ChangePassword onDone={() => api.me().then(accept)} onLogout={logout} />;
-  if (me.mfaEnrollmentRequired) return <EnrollMfa onDone={() => api.me().then(accept)} onLogout={logout} />;
-  return <>{children(me, logout)}</>;
-}
-
-function Shell({ children }: { children: ReactNode }) {
+export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="auth-wrap">
+      <a className="auth-back" href="#/">← Back to home</a>
       <div className="auth-card panel">
         <div className="auth-brand"><div className="brand-mark"><Scale size={22} /></div><div><div className="brand-name">casepilot<span>AI</span></div><div className="brand-sub">LEGAL INTEGRITY PLATFORM</div></div></div>
         {children}
@@ -38,7 +19,7 @@ function Shell({ children }: { children: ReactNode }) {
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : 'Something went wrong. Please try again.');
 
-function Login({ onDone }: { onDone: (m: Me) => void }) {
+export function Login({ onDone }: { onDone: (m: Me) => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
@@ -69,7 +50,7 @@ function Login({ onDone }: { onDone: (m: Me) => void }) {
   );
 }
 
-function ChangePassword({ onDone, onLogout }: { onDone: () => void; onLogout: () => void }) {
+export function ChangePassword({ onDone, onLogout }: { onDone: () => void; onLogout: () => void }) {
   const [cur, setCur] = useState(''); const [next, setNext] = useState(''); const [again, setAgain] = useState('');
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   async function submit(e: FormEvent) {
@@ -94,7 +75,7 @@ function ChangePassword({ onDone, onLogout }: { onDone: () => void; onLogout: ()
   );
 }
 
-function EnrollMfa({ onDone, onLogout }: { onDone: () => void; onLogout: () => void }) {
+export function EnrollMfa({ onDone, onLogout }: { onDone: () => void; onLogout: () => void }) {
   const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [code, setCode] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   useEffect(() => { api.mfaSetup().then(setSetup).catch((x) => setErr(msg(x))); }, []);
@@ -121,4 +102,23 @@ function EnrollMfa({ onDone, onLogout }: { onDone: () => void; onLogout: () => v
       </form>
     </Shell>
   );
+}
+
+/** Gate for the workspace: walks a signed-in user through forced password change and MFA enrolment. */
+export function WorkspaceGate({ children }: { children: (me: Me) => ReactNode }) {
+  const { me, booting, accept, refresh, logout } = useAuth();
+  useEffect(() => { if (!booting && !me) go('/signin'); }, [booting, me]);
+  if (booting) return <Shell><p className="auth-note">Loading…</p></Shell>;
+  if (!me) return null;
+  if (me.passwordChangeRequired) return <ChangePassword onDone={() => void refresh()} onLogout={() => void logout()} />;
+  if (me.mfaEnrollmentRequired) return <EnrollMfa onDone={() => void refresh()} onLogout={() => void logout()} />;
+  void accept;
+  return <>{children(me)}</>;
+}
+
+export function SignInPage() {
+  const { me, booting, accept } = useAuth();
+  useEffect(() => { if (!booting && me) go('/app'); }, [booting, me]);
+  if (booting || me) return <Shell><p className="auth-note">Loading…</p></Shell>;
+  return <Login onDone={(m) => { accept(m); go('/app'); }} />;
 }
